@@ -275,8 +275,8 @@ def _extrair_cabecalho(texto: str, dados: dict) -> None:
     # Remove tokens de navegação do início
     nav = {"início", "minha rede", "vagas", "mensagens", "notificações",
            "para negócios", "learning", "publicar", "eu", "pular para pesquisa",
-           "pular para conteúdo principal", "skip to conteúdo principal",
-           "skip to à parte", "skip to rodapé", "0 notificação"}
+           "pular para conteúdo principal", "pular para à parte", "pular para rodapé",
+           "0 notificação"}
     # Remove nav e dígitos intercalados em loop único
     while linhas and (linhas[0].lower() in nav or linhas[0].isdigit() or linhas[0] == "·"):
         linhas.pop(0)
@@ -330,12 +330,23 @@ def _e_periodo(linha: str) -> bool:
     return bool(_REGEX_PERIODO.search(linha)) or "presente" in linha.lower()
 
 
+_REGEX_DURACAO_EXTENSA = re.compile(
+    r"^\d+\s*(ano|anos|mês|meses|mes)(\s+\d+\s*(mês|meses|ano|anos))?\.?\s*$", re.I,
+)
+_REGEX_DURACAO_COMPACTA = re.compile(
+    # Formato compacto que o LinkedIn passou a usar na duração total da
+    # empresa: "11 a 8 m" (= 11 anos e 8 meses), "2 a" ou "5 m" isolados.
+    r"^\d+\s*a\.?(\s+\d+\s*m\.?)?$|^\d+\s*m\.?$", re.I,
+)
+
+
 def _e_duracao(linha: str) -> bool:
-    """Retorna True se a linha é APENAS uma duração ('2 anos', '11 anos 5 meses')."""
-    return bool(re.match(
-        r"^\d+\s*(ano|anos|mês|meses|mes)(\s+\d+\s*(mês|meses|ano|anos))?\.?\s*$",
-        linha, re.I,
-    ))
+    """Retorna True se a linha é (ou termina em, após um '·') uma duração
+    total, em formato extenso ('11 anos 5 meses') ou compacto ('11 a 8 m'),
+    este último usado pelo LinkedIn junto do tipo de vínculo na mesma linha
+    (ex.: 'Tempo integral · 11 a 8 m')."""
+    trecho = linha.rsplit("·", 1)[-1].strip()
+    return bool(_REGEX_DURACAO_EXTENSA.match(trecho) or _REGEX_DURACAO_COMPACTA.match(trecho))
 
 
 def _parse_experiencias_inner_text(linhas: list[str]) -> list[dict]:
@@ -364,10 +375,10 @@ def _parse_experiencias_inner_text(linhas: list[str]) -> list[dict]:
     experiencias = []
     TIPOS_VINCULO = {"tempo integral", "meio período", "freelance", "autônomo",
                      "contrato", "temporário", "estágio", "aprendiz", "voluntário",
-                     "aprimorar com ia", "no local", "híbrido", "remoto"}
+                     "aprimorar com ia", "no local", "híbrido", "remoto", "presencial"}
     SKIP_PREFIXOS = ("competências:", "skills:", "atividades e grupos:", "… mais",
                      "mostrar mais", "mostrar menos", "ver mais", "ver menos", "·")
-    FOOTER_TOKENS = {"idioma do perfil", "sobre", "acessibilidade", "linkedin corporation"}
+    FOOTER_TOKENS = {"idioma do perfil", "sobre", "acessibilidade", "linkedin corporation", "quem seus visitantes também viram", "perfil público e url"}
 
     # Pula nav/nome (até o marcador "Experiência")
     i = 0
@@ -503,7 +514,7 @@ def _parse_formacoes_inner_text(linhas: list[str]) -> list[dict]:
     formacoes = []
     SKIP_PREFIXOS = ("competências:", "skills:", "atividades e grupos:", "nível de formação:",
                      "… mais", "mostrar mais", "ver mais", "ver menos", "·")
-    FOOTER_TOKENS = {"idioma do perfil", "sobre", "acessibilidade", "linkedin corporation"}
+    FOOTER_TOKENS = {"idioma do perfil", "sobre", "acessibilidade", "linkedin corporation", "quem seus visitantes também viram", "perfil público e url"}
 
     i = 0
     # Pula nav/nome até o marcador de seção
@@ -620,7 +631,7 @@ def _parse_competencias_inner_text(linhas: list[str]) -> list[str]:
       FastAPI         ← próxima competência
       ...
     """
-    FOOTER = {"idioma do perfil", "sobre", "acessibilidade", "linkedin corporation"}
+    FOOTER = {"idioma do perfil", "sobre", "acessibilidade", "linkedin corporation", "quem seus visitantes também viram", "perfil público e url"}
     SKIP_TOKENS = {"endossado", "endossar", "adicionar", "editar", "ver mais",
                    "ver todas as competências", "mostrar mais", "mostrar menos", "· "}
     CAT_LABELS = {"todos", "conhecimento do setor", "ferramentas e tecnologias",
@@ -653,6 +664,11 @@ def _parse_competencias_inner_text(linhas: list[str]) -> list[str]:
         if re.match(r"^\d+\s+endoss", l_lower):
             i += 1
             continue
+        # Pula texto de contexto do LinkedIn sob a competência
+        # (ex.: "4 experiências na empresa 3e Soluções")
+        if re.match(r"^\d+\s+experiências?\s+na\s+empresa\b", l_lower):
+            i += 1
+            continue
         # Pula nomes de cargo e empresa (linhas que contêm "·" ou são longas com "|")
         if "·" in linha or ("|" in linha and len(linha) > 30):
             i += 1
@@ -680,7 +696,7 @@ def _parse_certificacoes_inner_text(linhas: list[str]) -> list[dict]:
       ID da credencial: ABC      ← skip
       [próxima certificação...]
     """
-    FOOTER = {"idioma do perfil", "sobre", "acessibilidade", "linkedin corporation"}
+    FOOTER = {"idioma do perfil", "sobre", "acessibilidade", "linkedin corporation", "quem seus visitantes também viram", "perfil público e url"}
     SKIP_PREFIXOS = ("id da credencial", "código da credencial", "exibir credencial",
                      "mostrar credencial", "licenças e certificad", "… mais",
                      "mostrar mais", "ver mais", "competências:")
@@ -774,7 +790,7 @@ def _parse_projetos_inner_text(linhas: list[str]) -> list[dict]:
       Tecnologias: Python, LLMs, AWS    ← extraído para campo próprio
       [próximo projeto ou footer]
     """
-    FOOTER_TOKENS = {"idioma do perfil", "sobre", "acessibilidade", "linkedin corporation"}
+    FOOTER_TOKENS = {"idioma do perfil", "sobre", "acessibilidade", "linkedin corporation", "quem seus visitantes também viram", "perfil público e url"}
 
     i = 0
     while i < len(linhas) and linhas[i].lower() not in ("projetos", "projects"):
@@ -835,7 +851,7 @@ def _parse_publicacoes_inner_text(linhas: list[str]) -> list[dict]:
 
     Coleta blocos de texto entre esses delimitadores como publicações.
     """
-    FOOTER_TOKENS = {"idioma do perfil", "sobre", "acessibilidade", "linkedin corporation"}
+    FOOTER_TOKENS = {"idioma do perfil", "sobre", "acessibilidade", "linkedin corporation", "quem seus visitantes também viram", "perfil público e url"}
     REACAO_TOKENS = {"curtir", "comentar", "republicar", "enviar", "reagir", "seguir"}
     SKIP_TOKENS = {"ver mais", "ver menos", "… mais", "mostrar mais",
                    "ver todas as atividades", "atividade recente", "mostrar todas"}

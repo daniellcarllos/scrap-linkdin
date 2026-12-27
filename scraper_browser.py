@@ -18,6 +18,7 @@ Modos de operação:
 
 import logging
 import os
+import re
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -73,21 +74,31 @@ def _fazer_login(page, email: str, senha: str) -> None:
     logger.info("Navegando para tela de login...")
     page.goto(_URL_LOGIN, wait_until="domcontentloaded", timeout=20_000)
 
+    # O LinkedIn não usa mais ids fixos (#username/#password) nem
+    # button[type="submit"] — o form atual (React) gera ids dinâmicos e
+    # duplica o formulário no DOM (uma cópia oculta). Selecionamos pelo
+    # atributo autocomplete (estável) e filtramos só o elemento visível.
     try:
-        page.wait_for_selector("#username", timeout=10_000)
+        # wait_for_selector prende-se ao primeiro elemento que casa com o
+        # seletor no DOM; sem ":visible" ele mira na cópia oculta duplicada
+        # e nunca sai do timeout. Filtrar por :visible aqui evita isso.
+        page.wait_for_selector('input[autocomplete="username"]:visible', timeout=10_000)
     except PWTimeout:
         raise RuntimeError("Tela de login não carregou. Verifique sua conexão.")
 
     # Preenche email
-    page.fill("#username", email)
+    campo_email = page.locator('input[autocomplete="username"]:visible').first
+    campo_email.fill(email)
     page.wait_for_timeout(500)
 
     # Preenche senha
-    page.fill("#password", senha)
+    campo_senha = page.locator('input[autocomplete="current-password"]:visible').first
+    campo_senha.fill(senha)
     page.wait_for_timeout(300)
 
-    # Clica em Entrar
-    page.click('button[type="submit"]')
+    # Clica em Entrar (botão sem type="submit" na versão atual do LinkedIn;
+    # match exato do texto para não cair em "Entrar com Apple/Passkey")
+    page.locator('button:visible').filter(has_text=re.compile(r"^\s*Entrar\s*$")).first.click()
     logger.info("Credenciais enviadas — aguardando resposta do LinkedIn...")
 
     # Aguarda redirecionamento pós-login (até 30s)
