@@ -46,6 +46,29 @@ pip install -r requirements.txt
 
 ---
 
+## Instalação via Docker
+
+Alternativa ao ambiente virtual — já inclui o Chromium do Playwright (usado por `--login`/`--interativo`/`--browser`).
+
+```bash
+# 1. Configure as credenciais/API key
+cp .env.example .env
+# edite .env (LINKEDIN_EMAIL/LINKEDIN_PASSWORD, ANTHROPIC_API_KEY — conforme o comando usado)
+
+# 2. Construa a imagem
+docker compose build
+
+# 3. Rode qualquer comando do CLI (main.py) no lugar de "python main.py"
+docker compose run --rm scraper --help
+docker compose run --rm scraper --url https://www.linkedin.com/in/danielcdasilva --login
+docker compose run --rm scraper --listar
+docker compose run --rm scraper --curriculo md
+```
+
+`data/`, `output/` e `coleta.log` ficam mapeados para o host (volumes no `docker-compose.yml`), então os arquivos gerados e o banco SQLite persistem entre execuções. `--interativo` abre um navegador visível e não funciona dentro do container — use `--login` (login automático via `.env`, headless).
+
+---
+
 ## Como executar
 
 ### Opção A — Coleta direta via URL (pode ser bloqueada)

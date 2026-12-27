@@ -1,0 +1,12 @@
+services:
+  scraper:
+    build: .
+    image: scrap-linkdin:latest
+    env_file:
+      - .env
+    volumes:
+      - ./data:/app/data
+      - ./output:/app/output
+      - ./coleta.log:/app/coleta.log
+    stdin_open: true
+    tty: true

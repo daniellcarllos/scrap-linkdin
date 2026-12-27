@@ -257,6 +257,13 @@ def _filtrar_endorsers_competencias(dados: dict) -> None:
     for f in dados.get("formacoes", []):
         if f.get("instituicao"):
             exclusoes.add(f["instituicao"].lower())
+    for p in dados.get("projetos", []):
+        if p.get("titulo"):
+            exclusoes.add(p["titulo"].lower())
+    for e in dados.get("experiencias", []):
+        for campo in ("cargo", "empresa"):
+            if e.get(campo):
+                exclusoes.add(e[campo].lower())
     dados["competencias"] = [
         c for c in dados.get("competencias", [])
         if c.lower() not in exclusoes
@@ -272,11 +279,18 @@ def _extrair_cabecalho(texto: str, dados: dict) -> None:
     """Extrai nome, título, localização e resumo do bloco de cabeçalho."""
     linhas = _linhas_uteis(texto)
 
-    # Remove tokens de navegação do início
-    nav = {"início", "minha rede", "vagas", "mensagens", "notificações",
-           "para negócios", "learning", "publicar", "eu", "pular para pesquisa",
-           "pular para conteúdo principal", "skip to conteúdo principal",
-           "skip to à parte", "skip to rodapé", "0 notificação"}
+    # A barra de navegação termina em "Learning"; quando presente, corta tudo
+    # até ela (os rótulos mudam com frequência, ex. "Minha rede" → "Rede").
+    for k, l in enumerate(linhas[:40]):
+        if l.lower() == "learning":
+            linhas = linhas[k + 1:]
+            break
+
+    # Remove tokens de navegação do início (fallback se "Learning" não existir)
+    nav = {"início", "minha rede", "rede", "vagas", "mensagens", "notificações",
+           "mais", "para negócios", "learning", "publicar", "eu", "pular para pesquisa",
+           "pular para conteúdo principal", "pular para à parte", "pular para rodapé",
+           "0 notificação"}
     # Remove nav e dígitos intercalados em loop único
     while linhas and (linhas[0].lower() in nav or linhas[0].isdigit() or linhas[0] == "·"):
         linhas.pop(0)
@@ -288,8 +302,9 @@ def _extrair_cabecalho(texto: str, dados: dict) -> None:
     dados["titulo"] = linhas[1] if len(linhas) > 1 else None
 
     # Localização: linha curta com vírgula ou estado brasileiro
-    for linha in linhas[2:10]:
-        if any(c in linha for c in [", ", "Brasil", "Brazil"]) and len(linha) < 60:
+    for linha in linhas[2:20]:
+        if (any(c in linha for c in [", ", "Brasil", "Brazil"]) and len(linha) < 60
+                and "|" not in linha):
             dados["localizacao"] = linha
             break
 
@@ -308,6 +323,20 @@ def _extrair_cabecalho(texto: str, dados: dict) -> None:
     except StopIteration:
         pass
 
+
+# Linhas que marcam o fim do conteúdo de uma seção (barra lateral / rodapé).
+_FOOTER_TOKENS = {
+    "idioma do perfil", "profile language", "sobre", "acessibilidade",
+    "linkedin corporation", "quem seus visitantes também viram",
+    "perfil público e url", "pessoas que talvez você conheça",
+}
+
+# Linha-resumo de competências de um cargo, com ou sem prefixo:
+# "Skills: Transformação digital, Django, +23 skills" ou
+# "Análise de sistemas de software, Análise de negócios e mais 3 competências".
+_REGEX_LINHA_COMPETENCIAS = re.compile(
+    r"\be mais \d+ competências?$|\+\d+ skills?$|^(competências|skills):", re.I,
+)
 
 # Tokens de UI do LinkedIn que devem ser ignorados nos blocos de seção
 _UI_TOKENS = {
@@ -330,12 +359,23 @@ def _e_periodo(linha: str) -> bool:
     return bool(_REGEX_PERIODO.search(linha)) or "presente" in linha.lower()
 
 
+_REGEX_DURACAO_EXTENSA = re.compile(
+    r"^\d+\s*(ano|anos|mês|meses|mes)(\s+\d+\s*(mês|meses|ano|anos))?\.?\s*$", re.I,
+)
+_REGEX_DURACAO_COMPACTA = re.compile(
+    # Formato compacto que o LinkedIn passou a usar na duração total da
+    # empresa: "11 a 8 m" (= 11 anos e 8 meses), "2 a" ou "5 m" isolados.
+    r"^\d+\s*a\.?(\s+\d+\s*m\.?)?$|^\d+\s*m\.?$", re.I,
+)
+
+
 def _e_duracao(linha: str) -> bool:
-    """Retorna True se a linha é APENAS uma duração ('2 anos', '11 anos 5 meses')."""
-    return bool(re.match(
-        r"^\d+\s*(ano|anos|mês|meses|mes)(\s+\d+\s*(mês|meses|ano|anos))?\.?\s*$",
-        linha, re.I,
-    ))
+    """Retorna True se a linha é (ou termina em, após um '·') uma duração
+    total, em formato extenso ('11 anos 5 meses') ou compacto ('11 a 8 m'),
+    este último usado pelo LinkedIn junto do tipo de vínculo na mesma linha
+    (ex.: 'Tempo integral · 11 a 8 m')."""
+    trecho = linha.rsplit("·", 1)[-1].strip()
+    return bool(_REGEX_DURACAO_EXTENSA.match(trecho) or _REGEX_DURACAO_COMPACTA.match(trecho))
 
 
 def _parse_experiencias_inner_text(linhas: list[str]) -> list[dict]:
@@ -364,10 +404,12 @@ def _parse_experiencias_inner_text(linhas: list[str]) -> list[dict]:
     experiencias = []
     TIPOS_VINCULO = {"tempo integral", "meio período", "freelance", "autônomo",
                      "contrato", "temporário", "estágio", "aprendiz", "voluntário",
-                     "aprimorar com ia", "no local", "híbrido", "remoto"}
+                     "aprimorar com ia", "no local", "híbrido", "remoto", "presencial",
+                     "o momento"}
     SKIP_PREFIXOS = ("competências:", "skills:", "atividades e grupos:", "… mais",
                      "mostrar mais", "mostrar menos", "ver mais", "ver menos", "·")
-    FOOTER_TOKENS = {"idioma do perfil", "sobre", "acessibilidade", "linkedin corporation"}
+    SKIP_CONTEM = ("me ajudou a conseguir este emprego",)
+    FOOTER_TOKENS = _FOOTER_TOKENS
 
     # Pula nav/nome (até o marcador "Experiência")
     i = 0
@@ -387,7 +429,9 @@ def _parse_experiencias_inner_text(linhas: list[str]) -> list[dict]:
 
         # Skip: linha vazia, UI, tipos de vínculo, prefixos de skip
         if (not linha or len(linha) < 2 or linha_lower in TIPOS_VINCULO
-                or any(linha_lower.startswith(p) for p in SKIP_PREFIXOS)):
+                or any(linha_lower.startswith(p) for p in SKIP_PREFIXOS)
+                or any(t in linha_lower for t in SKIP_CONTEM)
+                or _REGEX_LINHA_COMPETENCIAS.search(linha)):
             i += 1
             continue
 
@@ -416,12 +460,15 @@ def _parse_experiencias_inner_text(linhas: list[str]) -> list[dict]:
 
         # Chegamos a um cargo
         cargo = linha
+        empresa_cargo = None   # empresa de cargo único ("Empresa · Tempo integral")
         periodo = None
         desc_linhas = []
         i += 1
 
         # Coleta tipo, período e descrição
         veio_pos_competencias = False
+        primeira_linha = True   # primeira linha relevante após o cargo
+        anterior_periodo = False
         while i < len(linhas):
             l = linhas[i]
             l_lower = l.lower()
@@ -434,18 +481,40 @@ def _parse_experiencias_inner_text(linhas: list[str]) -> list[dict]:
                 if not periodo:
                     periodo = re.split(r"\s*·\s*\d", l)[0].strip()
                 veio_pos_competencias = False
+                primeira_linha = False
+                anterior_periodo = True
                 i += 1
                 continue
 
             # Pula tipo de vínculo, UI e prefixos
-            if l_lower in TIPOS_VINCULO:
+            if l_lower in TIPOS_VINCULO or any(t in l_lower for t in SKIP_CONTEM):
                 i += 1
                 continue
-            if any(l_lower.startswith(p) for p in SKIP_PREFIXOS):
-                if l_lower.startswith("competências:"):
+            if (any(l_lower.startswith(p) for p in SKIP_PREFIXOS)
+                    or _REGEX_LINHA_COMPETENCIAS.search(l)):
+                if _REGEX_LINHA_COMPETENCIAS.search(l):
                     veio_pos_competencias = True
                 i += 1
                 continue
+
+            # Cargo único numa empresa: o LinkedIn mostra o cargo primeiro e,
+            # logo abaixo, "Empresa · Tempo integral" (ou só "Empresa" seguida
+            # do período).
+            if primeira_linha and not _e_duracao(l):
+                primeira_linha = False
+                prox = next((x for x in linhas[i + 1:i + 3] if x.strip()), "")
+                if "·" in l or _e_periodo(prox):
+                    empresa_cargo = l.split("·")[0].strip()
+                    i += 1
+                    continue
+            primeira_linha = False
+
+            # Localização logo após o período (ex.: "Fortaleza, Ceará, Brasil")
+            if anterior_periodo:
+                anterior_periodo = False
+                if len(l) < 60 and re.search(r"brasil|brazil|região", l, re.I):
+                    i += 1
+                    continue
             # Pula localização (contém "·" mas NÃO é período — já tratado acima)
             if "·" in l:
                 i += 1
@@ -473,10 +542,10 @@ def _parse_experiencias_inner_text(linhas: list[str]) -> list[dict]:
                 desc_linhas.append(l)
             i += 1
 
-        if cargo and empresa_atual:
+        if cargo and (empresa_cargo or empresa_atual):
             experiencias.append({
                 "cargo":     cargo,
-                "empresa":   empresa_atual,
+                "empresa":   empresa_cargo or empresa_atual,
                 "periodo":   periodo,
                 "descricao": " ".join(desc_linhas).strip() or None,
             })
@@ -502,8 +571,9 @@ def _parse_formacoes_inner_text(linhas: list[str]) -> list[dict]:
     """
     formacoes = []
     SKIP_PREFIXOS = ("competências:", "skills:", "atividades e grupos:", "nível de formação:",
+                     "grade:", "nota:",
                      "… mais", "mostrar mais", "ver mais", "ver menos", "·")
-    FOOTER_TOKENS = {"idioma do perfil", "sobre", "acessibilidade", "linkedin corporation"}
+    FOOTER_TOKENS = _FOOTER_TOKENS
 
     i = 0
     # Pula nav/nome até o marcador de seção
@@ -620,7 +690,7 @@ def _parse_competencias_inner_text(linhas: list[str]) -> list[str]:
       FastAPI         ← próxima competência
       ...
     """
-    FOOTER = {"idioma do perfil", "sobre", "acessibilidade", "linkedin corporation"}
+    FOOTER = _FOOTER_TOKENS
     SKIP_TOKENS = {"endossado", "endossar", "adicionar", "editar", "ver mais",
                    "ver todas as competências", "mostrar mais", "mostrar menos", "· "}
     CAT_LABELS = {"todos", "conhecimento do setor", "ferramentas e tecnologias",
@@ -653,12 +723,30 @@ def _parse_competencias_inner_text(linhas: list[str]) -> list[str]:
         if re.match(r"^\d+\s+endoss", l_lower):
             i += 1
             continue
+        # Pula texto de contexto do LinkedIn sob a competência
+        # (ex.: "4 experiências na empresa 3e Soluções")
+        if re.match(r"^\d+\s+experiências?\s+(na\s+empresa|educaciona)", l_lower):
+            i += 1
+            continue
         # Pula nomes de cargo e empresa (linhas que contêm "·" ou são longas com "|")
         if "·" in linha or ("|" in linha and len(linha) > 30):
             i += 1
             continue
+        # Linha logo antes de "Exibir todos os N detalhes" é contexto da
+        # competência anterior (projeto/cargo associado), não uma competência.
+        prox = linhas_uteis[i + 1].lower() if i + 1 < len(linhas_uteis) else ""
+        if prox.startswith("exibir todos os"):
+            i += 1
+            continue
+        # Títulos de projeto/cargo associados à competência ("3e Lex — ...")
+        if " — " in linha or " – " in linha:
+            i += 1
+            continue
         # Heurística: competência é linha curta sem vírgula e sem período
-        if len(linha) < 60 and "," not in linha and not _e_periodo(linha) and not _e_duracao(linha):
+        # (vírgulas dentro de parênteses são permitidas: "ETL (Extração, ...)")
+        sem_parenteses = re.sub(r"\([^)]*\)", "", linha)
+        if (len(linha) < 60 and "," not in sem_parenteses
+                and not _e_periodo(linha) and not _e_duracao(linha)):
             competencias.append(linha)
         i += 1
 
@@ -680,10 +768,11 @@ def _parse_certificacoes_inner_text(linhas: list[str]) -> list[dict]:
       ID da credencial: ABC      ← skip
       [próxima certificação...]
     """
-    FOOTER = {"idioma do perfil", "sobre", "acessibilidade", "linkedin corporation"}
+    FOOTER = _FOOTER_TOKENS
     SKIP_PREFIXOS = ("id da credencial", "código da credencial", "exibir credencial",
                      "mostrar credencial", "licenças e certificad", "… mais",
-                     "mostrar mais", "ver mais", "competências:")
+                     "mostrar mais", "ver mais", "competências:", "skills:",
+                     "as certificações de aplicativos")
 
     linhas_uteis = _pular_nav(linhas, "licenças e certificações")
 
@@ -774,7 +863,7 @@ def _parse_projetos_inner_text(linhas: list[str]) -> list[dict]:
       Tecnologias: Python, LLMs, AWS    ← extraído para campo próprio
       [próximo projeto ou footer]
     """
-    FOOTER_TOKENS = {"idioma do perfil", "sobre", "acessibilidade", "linkedin corporation"}
+    FOOTER_TOKENS = _FOOTER_TOKENS
 
     i = 0
     while i < len(linhas) and linhas[i].lower() not in ("projetos", "projects"):
@@ -789,6 +878,9 @@ def _parse_projetos_inner_text(linhas: list[str]) -> list[dict]:
         if l_lower in FOOTER_TOKENS:
             break
         if not linha or len(linha) < 3 or linha.isdigit() or linha == "·":
+            i += 1
+            continue
+        if l_lower.startswith("os projetos de aplicativos"):
             i += 1
             continue
 
@@ -835,12 +927,12 @@ def _parse_publicacoes_inner_text(linhas: list[str]) -> list[dict]:
 
     Coleta blocos de texto entre esses delimitadores como publicações.
     """
-    FOOTER_TOKENS = {"idioma do perfil", "sobre", "acessibilidade", "linkedin corporation"}
+    FOOTER_TOKENS = _FOOTER_TOKENS
     REACAO_TOKENS = {"curtir", "comentar", "republicar", "enviar", "reagir", "seguir"}
     SKIP_TOKENS = {"ver mais", "ver menos", "… mais", "mostrar mais",
                    "ver todas as atividades", "atividade recente", "mostrar todas"}
-    NAV = {"início", "minha rede", "vagas", "mensagens", "notificações",
-           "para negócios", "learning", "publicar", "eu"}
+    NAV = {"início", "minha rede", "rede", "vagas", "mensagens", "notificações",
+           "mais", "para negócios", "learning", "publicar", "eu"}
 
     # Pula nav até o primeiro post
     i = 0
@@ -870,7 +962,8 @@ def _parse_publicacoes_inner_text(linhas: list[str]) -> list[dict]:
             break
         if not l or l_lower in SKIP_TOKENS or l.isdigit():
             continue
-        if l_lower in REACAO_TOKENS or "curtidas" in l_lower or "comentários" in l_lower:
+        if (l_lower in REACAO_TOKENS or "curtidas" in l_lower or "comentários" in l_lower
+                or l_lower == "ver análise" or re.match(r"^[\d.,]+\s+impress", l_lower)):
             # Fim de um post — salva bloco se tiver conteúdo relevante
             conteudo = " ".join(bloco_atual).strip()
             if conteudo and len(conteudo) > 30:
