@@ -895,9 +895,27 @@ def _parse_projetos_inner_text(linhas: list[str]) -> list[dict]:
             l_lower = l.lower()
             if l_lower in FOOTER_TOKENS:
                 break
+            # Fim do projeto: "Associados a 3e Soluções"
+            if l_lower.startswith("associados a") or l_lower.startswith("associado a"):
+                # A linha entre "… mais" e "Associados a" é o resumo de
+                # competências do projeto (ex.: "Engenharia de sistemas e ...").
+                if (desc_linhas and i >= 2 and linhas[i - 2].lower() == "… mais"
+                        and desc_linhas[-1] == linhas[i - 1]):
+                    desc_linhas.pop()
+                i += 1
+                break
+            # Projeto sem "Associados a": a linha seguida de um período é o
+            # título do próximo projeto.
+            prox = linhas[i + 1] if i + 1 < len(linhas) else ""
+            if periodo and not _e_periodo(l) and _e_periodo(prox) and len(l) < 120:
+                break
             if _e_periodo(l):
                 if not periodo:
                     periodo = l.strip()
+                i += 1
+                continue
+            # UI e linha-resumo de competências do projeto
+            if l_lower in ("… mais", "ver mais", "mostrar mais") or _REGEX_LINHA_COMPETENCIAS.search(l):
                 i += 1
                 continue
             if l_lower.startswith("tecnologias:"):
@@ -922,61 +940,86 @@ def _parse_publicacoes_inner_text(linhas: list[str]) -> list[dict]:
     """
     Analisa o bloco de atividade recente / publicações do LinkedIn.
 
-    Posts são delimitados por clusters de botões de reação:
-    "Curtir · Comentar · Republicar · Enviar"
+    Estrutura real (2026):
+      [nav ... "Learning"], nome, título, "Followers", abas...
+      Patrocinar                 ← opcional (UI)
+      Publicação no feed         ← início do post
+      Daniel Carlos da Silva     ← autor (skip)
+      há 30 min                  ← data relativa → data_publicacao
+      ·
+      Tech Lead | ...            ← título do autor (skip)
+      Veja meu portfólio         ← UI (skip)
+      [conteúdo do post...]
+      … mais
+      13 impressões / Ver análise ← fim do post
 
-    Coleta blocos de texto entre esses delimitadores como publicações.
+    Layout antigo: posts terminados por "Curtir · Comentar · Republicar · Enviar".
     """
     FOOTER_TOKENS = _FOOTER_TOKENS
-    REACAO_TOKENS = {"curtir", "comentar", "republicar", "enviar", "reagir", "seguir"}
-    SKIP_TOKENS = {"ver mais", "ver menos", "… mais", "mostrar mais",
-                   "ver todas as atividades", "atividade recente", "mostrar todas"}
-    NAV = {"início", "minha rede", "rede", "vagas", "mensagens", "notificações",
-           "mais", "para negócios", "learning", "publicar", "eu"}
+    REACAO_TOKENS = {"curtir", "comentar", "republicar", "enviar", "reagir", "seguir",
+                     "ver análise"}
+    SKIP_TOKENS = {"ver mais", "ver menos", "… mais", "mostrar mais", "patrocinar",
+                   "ver todas as atividades", "atividade recente", "mostrar todas",
+                   "veja meu portfólio", "·"}
+    REGEX_FIM = re.compile(
+        r"^[\d.,]+\s+(impress|curtida|comentário|reaç|republica)", re.I)
+    REGEX_DATA = re.compile(r"^há\s+\d+\s*\w+", re.I)
 
-    # Pula nav até o primeiro post
+    # Pula a barra de navegação (termina em "Learning")
     i = 0
-    while i < len(linhas) and (
-        linhas[i].lower() in NAV
-        or linhas[i].isdigit()
-        or linhas[i] == "·"
-        or linhas[i].lower() in SKIP_TOKENS
-    ):
-        i += 1
-    # Pula nome e título do perfil (primeiras 2 linhas com texto)
-    skip = 0
-    while i < len(linhas) and skip < 2:
-        if linhas[i].strip():
-            skip += 1
-        i += 1
+    for k, l in enumerate(linhas[:40]):
+        if l.lower() == "learning":
+            i = k + 1
+            break
+    # Nome e título do perfil: aparecem de novo no cabeçalho de cada post
+    autor = linhas[i] if i < len(linhas) else ""
+    titulo_autor = linhas[i + 1] if i + 1 < len(linhas) else ""
+    i += 2
+
+    # Sem o marcador "Publicação no feed" (layout antigo), todo bloco conta.
+    tem_marcador = any(l.lower() == "publicação no feed" for l in linhas)
 
     publicacoes = []
-    bloco_atual: list[str] = []
+    bloco: list[str] = []
+    data_pub = None
+    em_post = not tem_marcador
+
+    def _fechar():
+        nonlocal bloco, data_pub
+        conteudo = " ".join(bloco).strip()
+        if conteudo and len(conteudo) > 30:
+            publicacoes.append({"conteudo": conteudo, "data_publicacao": data_pub})
+        bloco, data_pub = [], None
 
     while i < len(linhas):
-        l = linhas[i]
-        l_lower = l.lower().strip()
+        l = linhas[i].strip("\u200b \t")
+        l_lower = l.lower()
         i += 1
 
         if l_lower in FOOTER_TOKENS:
             break
-        if not l or l_lower in SKIP_TOKENS or l.isdigit():
+        if l_lower == "publicação no feed":
+            if em_post:
+                _fechar()
+            em_post = True
             continue
-        if (l_lower in REACAO_TOKENS or "curtidas" in l_lower or "comentários" in l_lower
-                or l_lower == "ver análise" or re.match(r"^[\d.,]+\s+impress", l_lower)):
-            # Fim de um post — salva bloco se tiver conteúdo relevante
-            conteudo = " ".join(bloco_atual).strip()
-            if conteudo and len(conteudo) > 30:
-                publicacoes.append({"conteudo": conteudo, "data_publicacao": None})
-            bloco_atual = []
+        if l_lower in REACAO_TOKENS or REGEX_FIM.match(l_lower):
+            if em_post:
+                _fechar()
+            em_post = not tem_marcador
+            continue
+        if not em_post or not l or l.isdigit() or l_lower in SKIP_TOKENS:
+            continue
+        if l == autor or l == titulo_autor:
+            continue
+        if REGEX_DATA.match(l) and not bloco:
+            data_pub = l
             continue
 
-        bloco_atual.append(l)
+        bloco.append(l)
 
-    # Captura último bloco
-    conteudo = " ".join(bloco_atual).strip()
-    if conteudo and len(conteudo) > 30:
-        publicacoes.append({"conteudo": conteudo, "data_publicacao": None})
+    if em_post:
+        _fechar()
 
     return publicacoes
 
